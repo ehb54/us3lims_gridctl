@@ -357,7 +357,7 @@ function submitone_shutdown_handler() {
 
     $request_id = (int) $ID;
     $statement  = mysqli_prepare( $db_handle,
-        "SELECT status FROM autoflowAnalysis WHERE requestID = ?" );
+        "SELECT status, rowVersion FROM autoflowAnalysis WHERE requestID = ?" );
     if ( ! $statement ) {
         return;
     }
@@ -404,14 +404,21 @@ function submitone_shutdown_handler() {
 
     write_logl( "$self: {$id_field} {$ID} still $status at shutdown, marking FAILED: $msg", 0 );
 
+    ## Only the row as read: a cancel or a recorded submission since then is kept.
+    $row_version = (int) $row->{'rowVersion'};
     $statement = mysqli_prepare( $db_handle,
-        "UPDATE autoflowAnalysis SET status = 'FAILED', statusMsg = ? WHERE requestID = ?" );
+        "UPDATE autoflowAnalysis SET status = 'FAILED', statusMsg = ? WHERE requestID = ? AND rowVersion = ?" );
     if ( ! $statement ) {
         return;
     }
-    mysqli_stmt_bind_param( $statement, 'si', $msg, $request_id );
-    mysqli_stmt_execute( $statement );
+    mysqli_stmt_bind_param( $statement, 'sii', $msg, $request_id, $row_version );
+    $executed = mysqli_stmt_execute( $statement );
+    $changed  = $executed && mysqli_stmt_affected_rows( $statement ) !== 1;
     mysqli_stmt_close( $statement );
+    if ( $changed ) {
+        write_logl( "$self: {$id_field} {$ID} changed since it was read at shutdown; left as it is", 0 );
+        return;
+    }
 
     ## A refused cluster, a page fatal,
     ## or any other exit through this shutdown handler used to only ever
