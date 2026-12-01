@@ -145,7 +145,7 @@ function format_mail_reason( $reason, $max_length = 500 ) {
 ## what actually guarantees "exactly one," regardless of which path (or
 ## combination of paths) gets there.
 $submission_fail_mail_sent = [];
-function mail_submission_fail_to_admin( $reason ) {
+function mail_submission_fail_to_admin( $reason, $accepted = false ) {
     global $org_name, $site_org_name;
     global $site_admin_email;
     global $servhost;
@@ -171,8 +171,10 @@ function mail_submission_fail_to_admin( $reason ) {
     $headers .= "MIME-Version: 1.0"                     . "\n";
     $headers .= "Content-Transfer-Encoding: 8bit"       . "\n";
 
-    $subject = "US3 Submission Failure Notification";
-    $message = "UltraScan job submission failed on $servhost:\n\n"
+    $subject = $accepted ? "US3 Submission Tracking Warning" : "US3 Submission Failure Notification";
+    $summary = $accepted ? "UltraScan job was accepted on $servhost but tracking is incomplete. Do not resubmit."
+                         : "UltraScan job submission failed on $servhost:";
+    $message = "$summary\n\n"
              . "Database       :  $lims_db\n"
              . "Request ID     :  $ID\n"
              . "Reason         :  " . format_mail_reason( $reason ) . "\n";
@@ -362,7 +364,7 @@ function submitone_shutdown_handler() {
         }
         if ( $tracking_warning !== '' ) {
             write_logl( "$self: {$id_field} {$ID}: $tracking_warning", 0 );
-            mail_submission_fail_to_admin( $tracking_warning );
+            mail_submission_fail_to_admin( $tracking_warning, true );
         }
         return;
     }
@@ -616,8 +618,8 @@ function dump_it( $str ) {
    ## Legacy dbinst reports this local tar failure only on stdout.
    ## Use its specific prefix to avoid treating scheduler output as a refusal.
    if ( empty( $gridctl_submission_failure_reason ) &&
-        preg_match( '/^ERROR: file_writer: tar failed \(status \d+\) for [^\r\n]*/m', $str, $match ) ) {
-       $gridctl_submission_failure_reason = $match[0];
+        preg_match( '/(?:^|<br\s*\/?\s*>)(ERROR: file_writer: tar failed \(status \d+\) for [^\r\n]*)/m', $str, $match ) ) {
+       $gridctl_submission_failure_reason = $match[1];
    }
    file_put_contents( $dumpfile, $str, FILE_APPEND );
    chmod( $dumpfile, 0640 );
