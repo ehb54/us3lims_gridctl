@@ -4,7 +4,7 @@
 if (PHP_SAPI !== 'cli' || $argc !== 2) {
     exit(1);
 }
-require $argv[1] . '/support/gridctl/extract-functions.php';
+require_once $argv[1] . '/support/gridctl/extract-functions.php';
 gridctl_extract_functions(dirname(__DIR__) . '/submitone.php');
 
 function write_logl($message, $level = 0) {
@@ -42,7 +42,9 @@ foreach ([
 ] as [$stage, $gridctl_submission_tracking_warning, $gridctl_submission_failure_reason,
       $cancelBeforeWrite, $expectedStage, $expectedFlags]) {
     $notices = [];
-    $db_handle->query("REPLACE INTO autoflowAnalysis VALUES (1, '$stage', '', 1)");
+    $seed = $db_handle->prepare("REPLACE INTO autoflowAnalysis VALUES (1, ?, '', 1)");
+    $seed->bind_param('s', $stage);
+    $seed->execute();
     submitone_shutdown_handler();
     [$status, $reason] = $db_handle->query('SELECT status, statusMsg FROM autoflowAnalysis')->fetch_row();
     if ($status !== $expectedStage || array_column($notices, 1) !== $expectedFlags
