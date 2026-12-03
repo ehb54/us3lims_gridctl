@@ -19,6 +19,7 @@ if ( $us3bin === '' ) {
 }
 require_once dirname( __DIR__ ) . '/gridctl_bootstrap.php';
 require_once dirname( __DIR__ ) . '/db_params.php';
+require_once __DIR__ . '/results_import.php';
 
 $me              = 'cleanup_job.php';
 $email_address   = '';
@@ -716,262 +717,67 @@ write_logld( "$me: *messages.txt written" );
       mail_to_user( "fail", "$no_fit.", "$no_fit: " . implode( "\n", (array) $files ) );
       return( -1 );
    }
-   $noiseIDs   = array();
-   $modelGUIDs = array();
-   $mrecsIDs   = array();
-   $rmodlGUIDs = array();
 
-   foreach ( $files as $file )
+   ## Every file is read before anything is written.
+   $parsed = job_results_entries( (array) $files );
+   if ( $parsed[ 'error' ] !== null )
    {
-      $split = explode( ";", $file );
+      update_autoflow_status( 'FAILED', $parsed[ 'error' ] );
+      write_logld( "$me:{$parsed[ 'log' ]}" );
+      mail_to_user( "fail", $parsed[ 'mail' ] );
+      return( -1 );
+   }
 
-      if ( count( $split ) > 1 )
-      {
-         list( $fn, $meniscus, $mc_iteration, $variance ) = explode( ";", $file );
-      
-         list( $other, $mc_iteration ) = explode( "=", $mc_iteration );
-         list( $other, $variance     ) = explode( "=", $variance );
-         list( $other, $meniscus     ) = explode( "=", $meniscus );
-      }
-      else
-         $fn = $file;
-
-      if ( preg_match( "/mdl.tmp$/", $fn ) )
+   ## Job statistics: one row's columns, best effort as before, and a copy in the submit directory.
+   foreach ( $parsed[ 'entries' ] as $entry )
+   {
+      if ( $entry[ 'kind' ] !== 'job_stats' )
          continue;
-
-      if ( filesize( $fn ) < 100 )
-      {
-         update_autoflow_status( 'FAILED', "Internal error - $fn is invalid" );
-         write_logld( "$me:fn is invalid $fn" );
-         mail_to_user( "fail", "Internal error\n$fn is invalid" );
-         return( -1 );
-      }
-##write_logld( "$me:  handling file: $fn" );
-
-      if ( preg_match( "/^job_statistics\.xml$/", $fn ) ) ## Job statistics file
-      {
-         $xml         = file_get_contents( $fn );
-         $statistics  = parse_xml( $xml, 'statistics' );
-         $otherdata   = parse_xml( $xml, 'id' );
-
-         $query = "UPDATE {$us3_db}.HPCAnalysisResult SET wallTime = ?, CPUTime = ?, CPUCount = ?, max_rss = ?,"
-                . " startTime = ?, endTime = ?, mgroupcount = ? WHERE HPCAnalysisResultID = ?";
-         $result = db_params_query( $us3_link, $query, array(
-                      (string) $statistics['walltime'], (string) $statistics['cputime'], (string) $statistics['cpucount'],
-                      (string) $statistics['maxmemory'], (string) $otherdata['starttime'], (string) $otherdata['endtime'],
-                      (string) $otherdata['groupcount'], (int) $HPCAnalysisResultID ) );
-
-         if ( ! $result )
-         {
-            write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-         }
-
-         file_put_contents( "$output_dir/$fn", $xml );    ## Copy to submit dir
-         $file_type = "job_stats";
-##write_logld( "$me:   job_statistics file updated in Result and written" );
-
-      }
-
-      else if ( preg_match( "/\.noise/", $fn ) > 0 ) ## It's a noise file
-      {
-         $xml        = file_get_contents( $fn );
-         $noise_data = parse_xml( $xml, "noise" );
-         $type       = ( $noise_data[ 'type' ] == "ri" ) ? "ri_noise" : "ti_noise";
-         $desc       = $noise_data[ 'description' ];
-         $modelGUID  = $noise_data[ 'modelGUID' ];
-         $noiseGUID  = $noise_data[ 'noiseGUID' ];
-         $editGUID   = '00000000-0000-0000-0000-000000000000';
-         if ( isset( $model_data[ 'editGUID' ] ) )
-            $editGUID   = $model_data[ 'editGUID' ];
-
-         $query = "INSERT INTO {$us3_db}.noise SET noiseGUID = ?, modelGUID = ?,"
-                . " editedDataID = (SELECT editedDataID FROM {$us3_db}.editedData WHERE editGUID = ?),"
-                . " modelID=1, noiseType = ?, description = ?, xml = ?";
-
-         ## Add later after all files are processed: editDataID, modelID
-
-         $result = db_params_query( $us3_link, $query, array( (string) $noiseGUID, (string) $modelGUID,
-                      (string) $editGUID, $type, (string) $desc, (string) $xml ) );
-
-         if ( ! $result )
-         {
-            write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-            mail_to_user( "fail", "Internal error\n$query\n" . mysqli_error( $us3_link ) );
-            update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-            return( -1 );
-         }
-
-         $id        = mysqli_insert_id( $us3_link );
-         $file_type = "noise";
-         $noiseIDs[] = $id;
-
-         ## Keep track of modelGUIDs for later, when we replace them
-         $modelGUIDs[ $id ] = $modelGUID;
-##write_logld( "$me:   noise file inserted into DB : id=$id  modelGUID=$modelGUID" );
-         
-      }
-
-      else if ( preg_match( "/\.mrecs/", $fn ) > 0 )  ## It's an mrecs file
-      {
-         $xml         = file_get_contents( $fn );
-         $mrecs_data  = parse_xml( $xml, "modelrecords" );
-         $desc        = $mrecs_data[ 'description' ];
-         $editGUID    = $mrecs_data[ 'editGUID' ];
-write_logld( "$me:   mrecs file editGUID=$editGUID" );
-         if ( strlen( $editGUID ) < 36 )
-            $editGUID    = "12345678-0123-5678-0123-567890123456";
-         $mrecGUID    = $mrecs_data[ 'mrecGUID' ];
-         $modelGUID   = $mrecs_data[ 'modelGUID' ];
-
-         $query = "INSERT INTO {$us3_db}.pcsa_modelrecs SET"
-                . " editedDataID = (SELECT editedDataID FROM {$us3_db}.editedData WHERE editGUID = ?),"
-                . " modelID=0, mrecsGUID = ?, description = ?, xml = ?";
-
-         ## Add later after all files are processed: editDataID, modelID
-
-         $result = db_params_query( $us3_link, $query, array( (string) $editGUID, (string) $mrecGUID,
-                      (string) $desc, (string) $xml ) );
-
-         if ( ! $result )
-         {
-            write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-            mail_to_user( "fail", "Internal error\n$query\n" . mysqli_error( $us3_link ) );
-            update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-            return( -1 );
-         }
-
-         $id         = mysqli_insert_id( $us3_link );
-         $file_type  = "mrecs";
-         $mrecsIDs[] = $id;
-
-         ## update_autoflow_models( $id, $modelGUID, $editGUID );
-
-         ## Keep track of modelGUIDs for later, when we replace them
-         $rmodlGUIDs[ $id ] = $modelGUID;
-##write_logld( "$me:   mrecs file inserted into DB : id=$id" );
-      }
-
-      else if ( preg_match( "/\.model/", $fn ) > 0 ) ## It's a model file
-      {
-         $xml         = file_get_contents( $fn );
-         $model_data  = parse_xml( $xml, "model" );
-         $description = $model_data[ 'description' ];
-         $modelGUID   = $model_data[ 'modelGUID' ];
-         $editGUID    = $model_data[ 'editGUID' ];
-
-         ## A superglobal model has the nil editGUID; link it to the request's
-         ## primary edited file, since model needs an editedDataID.
-         if ( $editGUID == '00000000-0000-0000-0000-000000000000' )
-         {
-            $edited_data_selector =
-               "(SELECT editedDataID FROM {$us3_db}.editedData " .
-               "WHERE filename = ? ORDER BY editedDataID LIMIT 1)";
-            $edited_data_arg      = (string) $editXMLFilename;
-         }
-         else
-         {
-            $edited_data_selector =
-               "(SELECT editedDataID FROM {$us3_db}.editedData " .
-               "WHERE editGUID = ?)";
-            $edited_data_arg      = (string) $editGUID;
-         }
-
-         if ( $mc_iteration > 1 )
-         {
-##write_logld( "$me:   MODELUpd: mc_iteration=$mc_iteration" );
-            $miter       = sprintf( "_mcN%03d", $mc_iteration );
-##write_logld( "$me:   MODELUpd: miter=$miter" );
-##write_logld( "$me:   MODELUpd: I:description=$description" );
-            $description = preg_replace( "/_mc[0-9]+/", $miter, $description );
-write_logld( "$me:   MODELUpd: O:description=$description" );
-         }
-
-         $query = "INSERT INTO {$us3_db}.model SET modelGUID = ?, editedDataID = $edited_data_selector,"
-                . " description = ?, MCIteration = ?, meniscus = ?, variance = ?, xml = ?";
-
-         $result = db_params_query( $us3_link, $query, array( (string) $modelGUID, $edited_data_arg,
-                      (string) $description, (string) $mc_iteration, (string) $meniscus, (string) $variance, (string) $xml ) );
-
-         if ( ! $result )
-         {
-            write_logld( "$me: Bad query:\n$query " . mysqli_error( $us3_link ) );
-            mail_to_user( "fail", "Internal error\n$query\n" . mysqli_error( $us3_link ) );
-            update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-            return( -1 );
-         }
-
-         $modelID   = mysqli_insert_id( $us3_link );
-         $id        = $modelID;
-         $file_type = "model";
-
-         update_autoflow_models( $us3_link, $us3_db, $autoflowAnalysisID, $autoflow, $modelID, $modelGUID, $editGUID );
-
-         $query = "INSERT INTO {$us3_db}.modelPerson SET modelID = ?, personID = ?";
-         $result = db_params_query( $us3_link, $query, array( (int) $modelID, $personID ) );
-##write_logld( "$me:   model file inserted into DB : id=$id" );
-      }
-
-      $query = "INSERT INTO {$us3_db}.HPCAnalysisResultData SET "       .
-               "HPCAnalysisResultID = ?, HPCAnalysisResultType = ?, resultID = ?";
-
-      $result = db_params_query( $us3_link, $query, array( (int) $HPCAnalysisResultID, (string) $file_type, (int) $id ) );
+      $statistics = $entry[ 'statistics' ];
+      $otherdata  = $entry[ 'id' ];
+      $query = "UPDATE {$us3_db}.HPCAnalysisResult SET wallTime = ?, CPUTime = ?, CPUCount = ?, max_rss = ?,"
+             . " startTime = ?, endTime = ?, mgroupcount = ? WHERE HPCAnalysisResultID = ?";
+      $result = db_params_query( $us3_link, $query, array(
+                   (string) $statistics['walltime'], (string) $statistics['cputime'], (string) $statistics['cpucount'],
+                   (string) $statistics['maxmemory'], (string) $otherdata['starttime'], (string) $otherdata['endtime'],
+                   (string) $otherdata['groupcount'], (int) $HPCAnalysisResultID ) );
 
       if ( ! $result )
       {
          write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-         mail_to_user( "fail", "Internal error\n$query\n" . mysqli_error( $us3_link ) );
-         update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-         return( -1 );
       }
-##write_logld( "$me:    ResultData updated : file_type=$file_type" );
+
+      file_put_contents( "$output_dir/{$entry[ 'fn' ]}", $entry[ 'xml' ] );    ## Copy to submit dir
    }
 
-   ## Now fix up noise entries
-   ## For noise files, there is, at most two: ti_noise and ri_noise
-   ## In this case there will only be one modelID
+   ## Models, their noise and model records, owners, result data and the run's models link, in
+   ## one unit of work: nothing is left behind by a failure, and a retry after a commit replays it.
+   $import = job_results_import( $us3_link, $parsed[ 'entries' ], array(
+      'us3_db'               => $us3_db,
+      'request_id'           => (int) $requestID,
+      'result_id'            => (int) $HPCAnalysisResultID,
+      'person_id'            => (int) $personID,
+      'edit_filename'        => (string) $editXMLFilename,
+      'autoflow_analysis_id' => (int) $autoflowAnalysisID,
+      'autoflow'             => $autoflow,
+      'client'               => 'gridctl/cleanup_job' ) );
 
-   foreach ( $noiseIDs as $noiseID )
+   if ( ! in_array( $import[ 'status' ], array( 'ok', 'replayed' ), true ) )
    {
-      $modelGUID = $modelGUIDs[ $noiseID ];
-      $query = "UPDATE {$us3_db}.noise SET "                                                 .
-               "editedDataID = (SELECT editedDataID FROM {$us3_db}.model WHERE modelGUID = ?), " .
-               "modelID = (SELECT modelID FROM {$us3_db}.model WHERE modelGUID = ?) "          .
-               "WHERE noiseID = ?";
-
-      $result = db_params_query( $us3_link, $query, array( (string) $modelGUID, (string) $modelGUID, (int) $noiseID ) );
-
-      if ( ! $result )
-      {
-         write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-         mail_to_user( "fail", "Bad query\n$query\n" . mysqli_error( $us3_link ) );
-         update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-         return( -1 );
-      }
-##write_logld( "$me:     noise entry updated : noiseID=$noiseID" );
+      $why = $import[ 'status' ] . ( isset( $import[ 'error' ] ) ? ': ' . $import[ 'error' ] : '' );
+      write_logld( "$me: the results were not imported, and nothing was written: $why" );
+      mail_to_user( "fail", "Internal error\nThe results could not be imported: $why" );
+      update_autoflow_status( 'FAILED', "Internal error - the results could not be imported: $why" );
+      return( -1 );
    }
-##write_logld( "$me:     noise entries updated" );
-
-   ## Now possibly fix up mrecs entries
-
-   foreach ( $mrecsIDs as $mrecsID )
+   if ( $import[ 'status' ] === 'replayed' )
    {
-      $modelGUID = $rmodlGUIDs[ $mrecsID ];
-      $query = "UPDATE {$us3_db}.pcsa_modelrecs SET "                                                 .
-               "modelID = (SELECT modelID FROM {$us3_db}.model WHERE modelGUID = ?) "          .
-               "WHERE mrecsID = ?";
-
-      $result = db_params_query( $us3_link, $query, array( (string) $modelGUID, (int) $mrecsID ) );
-
-      if ( ! $result )
-      {
-         write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $us3_link ) );
-         mail_to_user( "fail", "Bad query\n$query\n" . mysqli_error( $us3_link ) );
-         update_autoflow_status( 'FAILED', "Internal error - bad query $query " . mysqli_error( $us3_link ) );
-         return( -1 );
-      }
-##write_logld( "$me:     mrecs entry updated : mrecsID=$mrecsID" );
+      write_logld( "$me: the results were already imported by an earlier attempt" );
    }
-##write_logld( "$me:     mrecs entries updated" );
+   if ( empty( $import[ 'session_cleared' ] ) )
+   {
+      mysqli_close( $us3_link );
+   }
 
    ## Copy results to LIMS submit directory (files there are deleted after 7 days)
    global $submit_dir; ## LIMS submit files dir
@@ -1149,86 +955,3 @@ function get_autoflow_type_id( $link = null, $us3_db = null, $autoflowAnalysisID
         ];
 }
 
-## Record a stage's model in autoflowModelsLink. $autoflow is what
-## get_autoflow_type_id() returned for $autoflowAnalysisID.
-function update_autoflow_models( $link, $us3_db, $autoflowAnalysisID, $autoflow, $modelID, $modelGUID, $editGUID ) {
-    write_logld( "update_autoflow_models() id $autoflowAnalysisID model $modelID modelGUID $modelGUID editGUID $editGUID" );
-
-    if ( $autoflowAnalysisID <= 0 || ! $autoflow ) {
-        write_logld( "update_autoflow_models() ignored, no autoflow request" );
-        return;
-    }
-
-    $autoflowType = $autoflow->type;
-    $autoflowID   = $autoflow->autoflowID;
-
-    ## get editeddataID for editGUID
-
-    $query = "SELECT editedDataID FROM {$us3_db}.editedData WHERE editGUID = ?";
-
-    $result = db_params_query( $link, $query, array( (string) $editGUID ) );
-
-    if ( ! $result ) {
-        write_logld( "Bad query:\n$query\n" . mysqli_error( $link ) );
-        return;
-    }
-
-    if ( $result->num_rows != 1 ) {
-        write_logld( "unexpected $result->num_rows results returned for $query\n" );
-        return;
-    }
-        
-    $obj = mysqli_fetch_object( $result );
-    debug_json( "edited data", $obj );
-    $editedDataID = $obj->editedDataID;
-
-    ## get current autoflowModelsLink
-
-    $query = "SELECT modelsDesc from {$us3_db}.autoflowModelsLink where autoflowAnalysisID = ?";
-
-    $result = db_params_query( $link, $query, array( (int) $autoflowAnalysisID ) );
-
-    if ( ! $result ) {
-        write_logld( "Bad query:\n$query\n" . mysqli_error( $link ) );
-        return;
-    }
-
-    $descJson = (object)[];
-
-    if ( $result->num_rows ) {
-        $obj = mysqli_fetch_object( $result );
-        $descJson = json_decode( $obj->modelsDesc );
-    }
-
-    debug_json( "starting descJson", $descJson );
-    if ( !isset( $descJson->{$autoflowType} ) ) {
-        $descJson->{$autoflowType} = [];
-    }
-    $descJson->{$autoflowType}[] =
-        [
-         "modelID"       => "$modelID"
-         ,"modelGUID"    => "$modelGUID"
-         ,"editeddataID" => "$editedDataID"
-        ];
-         
-    debug_json( "ending descJson", $descJson );
-    $desc_json = json_encode( $descJson );
-
-    if ( $result->num_rows ) {
-        ## update
-        $query = "UPDATE {$us3_db}.autoflowModelsLink set modelsDesc = ? where autoflowAnalysisID = ?";
-        $args  = array( $desc_json, (int) $autoflowAnalysisID );
-    } else {
-        ## insert
-        $query = "INSERT INTO {$us3_db}.autoflowModelsLink set autoflowAnalysisID = ?, modelsDesc = ?, autoflowID = ?";
-        $args  = array( (int) $autoflowAnalysisID, $desc_json, (int) $autoflowID );
-    }
-
-    $result = db_params_query( $link, $query, $args );
-
-    if ( ! $result ) {
-        write_logld( "Bad query:\n$query\n" . mysqli_error( $link ) );
-        return;
-    }
-
-}
