@@ -4,7 +4,9 @@
 
 $us3bin = exec( "ls -d ~us3/lims/bin" );
 require_once __DIR__ . '/gridctl_bootstrap.php';
-require "$us3bin/cluster_config.php";
+## The clusters, their on/off flag and where each one's status script is come from global_config.php.
+include_once $class_dir . "../global_config.php";
+require_once __DIR__ . '/cluster_probe.php';
 
 $debug         = false;
 $no_db_updates = false;
@@ -32,50 +34,57 @@ function error_exit( $msg ) {
     exit(-1);
 }
 
-## Locate GNU timeout(1) (coreutils). Same resolution as remote_exec::timeout_bin().
-function status_timeout_bin() {
-    static $bin = null;
-
-    if ( $bin !== null ) {
-        return $bin;
+## What to run for one cluster: the entry's status script with its partition as the only argument.
+## A remote entry names the script's path on the cluster in 'status_script', absolute or relative to the
+## login's home. The host's own entry falls back to this checkout's status/slurm. Returns
+## [ command, '' ], or [ '', the reason there is nothing to run ]. Pure.
+function cluster_status_probe_command( array $entry, $local_script ) {
+    $queue = trim( (string) ( $entry[ 'queue' ] ?? '' ) );
+    if ( $queue === '' ) {
+        return [ '', "it has no 'queue' (the partition to ask about)" ];
     }
-
-    $candidates = array( '/usr/bin/timeout', '/bin/timeout' );
-
-    foreach ( $candidates as $c ) {
-        if ( is_executable( $c ) ) {
-            return $bin = $c;
-        }
+    $script = trim( (string) ( $entry[ 'status_script' ] ?? '' ) );
+    if ( $script === '' && remote_exec::localhost_flag( $entry[ 'localhost' ] ?? false ) ) {
+        $script = $local_script;
     }
-
-    fwrite( STDERR, "cluster_status: WARNING timeout(1) not found; probes run unbounded\n" );
-
-    return $bin = '';
+    if ( $script === '' ) {
+        return [ '', "it has no 'status_script' (the path of gridctl's status/slurm on the cluster)" ];
+    }
+    return [ escapeshellarg( $script ) . ' ' . escapeshellarg( $queue ), '' ];
 }
 
-## Run one probe command under a wall-clock bound, so a wedged login node
-## cannot stall the whole pass. The configured 'status' commands are opaque
-## shell strings, so they are wrapped here rather than via cluster_probe.php.
-##
-## Returns [ 'lines' => array, 'exit' => int, 'timed_out' => bool ].
-function run_probe( $cmd, $seconds ) {
+## The gfac.cluster_status rows of clusters that are not active in global_config.php: nothing refreshes
+## them, and dbinst logs each as stale on every page load. $active_names are never dropped, and with none
+## given nothing is, so an unreadable or empty list cannot clear the table. Pure.
+function cluster_status_rows_to_drop( array $rows, array $active_names ) {
+    if ( !$active_names ) {
+        return [];
+    }
+    return array_values( array_diff( array_unique( $rows ), $active_names ) );
+}
+
+## The remote_exec for one cluster, built from its global_config.php entry. A function so a test can supply its own.
+function cluster_status_remote( $clname ) {
+    return cluster_probe_remote( $clname, 'write_log' );
+}
+
+## Run one cluster's probe through remote_exec, so its login, ssh port, host key policy, time budget and
+## circuit breaker are the ones every other cluster call uses. Returns
+## [ 'lines' => array, 'exit' => int, 'timed_out' => bool ].
+function run_probe( $clname, $command, $seconds ) {
     global $debug;
 
-    $bin     = status_timeout_bin();
-    $bounded = $bin === '' ? $cmd : "$bin -k 5 " . (int) $seconds . " sh -c " . escapeshellarg( $cmd );
-
     if ( isset( $debug ) && $debug ) {
-        echo "$bounded\n";
+        echo "$clname: $command\n";
     }
 
-    $res      = array();
-    $res_code = 0;
-    exec( "$bounded 2>/dev/null", $res, $res_code );
+    $rx  = cluster_status_remote( $clname );
+    $res = $rx->run( $command, array( 'timeout' => (int) $seconds, 'label' => 'cluster status' ) );
 
     return array(
-        'lines'     => $res,
-        'exit'      => $res_code,
-        'timed_out' => ( $res_code === 124 || $res_code === 137 ),
+        'lines'     => array_values( array_map( 'trim', (array) ( $res[ 'stdout' ] ?? array() ) ) ),
+        'exit'      => (int) ( $res[ 'exit_code' ] ?? 255 ),
+        'timed_out' => ( $res[ 'class' ] ?? '' ) === remote_exec::TIMED_OUT,
     );
 }
 
@@ -111,9 +120,42 @@ if ( ! $gfac_link ) {
 foreach ( $data as $item ) {
     update( $item[ 'cluster' ], $item[ 'queued' ], $item[ 'status' ], $item[ 'running' ] );
 }
+drop_inactive_rows();
 mysqli_close( $gfac_link );
 
 exit(0);
+
+## Delete the rows of clusters global_config.php does not have active.
+
+function drop_inactive_rows() {
+    global $gfac_link, $cluster_details;
+
+    $active = array_keys( array_filter( is_array( $cluster_details ?? null ) ? $cluster_details : array(),
+                                         function ( $c ) { return is_array( $c ) && !empty( $c[ 'active' ] ); } ) );
+    $result = mysqli_query( $gfac_link, "SELECT cluster FROM cluster_status" );
+    if ( !$result ) {
+        fwrite( STDERR, "cluster_status: could not read the status rows: " . mysqli_error( $gfac_link ) . "\n" );
+        return;
+    }
+    $rows = array();
+    while ( $row = mysqli_fetch_row( $result ) ) {
+        $rows[] = $row[ 0 ];
+    }
+    $stmt = mysqli_prepare( $gfac_link, "DELETE FROM cluster_status WHERE cluster = ?" );
+    if ( !$stmt ) {
+        fwrite( STDERR, "cluster_status: could not prepare the status row delete: " . mysqli_error( $gfac_link ) . "\n" );
+        return;
+    }
+    foreach ( cluster_status_rows_to_drop( $rows, $active ) as $name ) {
+        mysqli_stmt_bind_param( $stmt, 's', $name );
+        if ( !mysqli_stmt_execute( $stmt ) ) {
+            fwrite( STDERR, "cluster_status: could not delete the status row of $name: " . mysqli_stmt_error( $stmt ) . "\n" );
+        } else {
+            echo "cluster_status: removed the status row of $name, which is not active\n";
+        }
+    }
+    mysqli_stmt_close( $stmt );
+}
 
 ## Put it in the DB
 
@@ -177,52 +219,29 @@ function update( $cluster, $queued, $status, $running ) {
     }
 }
 
-## Get local cluster status
+## Get the status of every active cluster in global_config.php
 
 function local_status() {
     global $data;
-    global $cluster_configuration;
+    global $cluster_details;
     global $self;
 
-    foreach ( $cluster_configuration as $clname => $v ) {
-        if ( !isset( $v["active"] ) || $v["active"] != true ) {
-            continue;
-        }
-
-        if ( !isset( $v["status"] ) ) {
+    foreach ( cluster_status_probed_entries( $cluster_details ?? null ) as $clname => $v ) {
+        list( $command, $why ) = cluster_status_probe_command( $v, __DIR__ . '/status/slurm' );
+        if ( $command === '' ) {
             ## Report and move on, not error_exit(): this ran before any row
             ## was written for any cluster, so one misconfigured entry greyed
             ## out every active cluster's web-tier status, not just its own.
-            fwrite( STDERR, "cluster_status: cluster $clname does not contain a"
-                            . " status command, skipping it\n" );
+            fwrite( STDERR, "cluster_status: cluster $clname is not probed: $why\n" );
             continue;
         }
 
-        $probe = run_probe(
-            $v["status"], cluster_status_command_timeout_seconds() );
+        $probe = run_probe( $clname, $command, cluster_status_command_timeout_seconds() );
 
         debug_json( "status for $clname", $probe );
 
-        if ( count( $probe[ 'lines' ] ) != 3
-             || !is_numeric( $probe[ 'lines' ][1] )
-             || !is_numeric( $probe[ 'lines' ][2] )
-           ) {
-            ## No usable answer; escalate_probe_failure() decides warn or down.
-            $sta = escalate_probe_failure( $clname, $probe );
-            $run = 0;
-            $que = 0;
-        } else {
-            $sta = $probe[ 'lines' ][ 0 ];
-            $run = $probe[ 'lines' ][ 1 ];
-            $que = $probe[ 'lines' ][ 2 ];
-        }
+        list( $sta, $run, $que ) = cluster_status_answer( $clname, $probe );
 
-        if ( $run != intval( $run ) || $que != intval( $que ) ) {
-            $sta = 'down';
-            $run = 0;
-            $que = 0;
-        }
-        
         ## Save cluster status values
         $a[ 'cluster' ] = $clname;
         $a[ 'status'  ] = $sta;
@@ -233,6 +252,27 @@ function local_status() {
 
         echo "$self:  $clname  $que $run $sta\n";
     }
+}
+
+## The active entries to probe. A metascheduler pool has no queue of its own; its members are probed. Pure.
+function cluster_status_probed_entries( $details ) {
+    return array_filter( is_array( $details ) ? $details : array(), function ( $v ) {
+        return is_array( $v ) && !empty( $v[ 'active' ] ) && !( isset( $v[ 'clusters' ] ) && is_array( $v[ 'clusters' ] ) );
+    } );
+}
+
+## [ status, running, queued ] from one probe: its three lines, or what escalate_probe_failure() decides
+## when there is no usable answer.
+function cluster_status_answer( $clname, array $probe ) {
+    $lines = $probe[ 'lines' ];
+    if ( count( $lines ) != 3 || !is_numeric( $lines[ 1 ] ) || !is_numeric( $lines[ 2 ] ) ) {
+        ## No usable answer; escalate_probe_failure() decides warn or down.
+        return array( escalate_probe_failure( $clname, $probe ), 0, 0 );
+    }
+    if ( $lines[ 1 ] != intval( $lines[ 1 ] ) || $lines[ 2 ] != intval( $lines[ 2 ] ) ) {
+        return array( 'down', 0, 0 );
+    }
+    return array( $lines[ 0 ], $lines[ 1 ], $lines[ 2 ] );
 }
 
 ## Decide what a failed probe means: the first failure is 'warn' (one refused
