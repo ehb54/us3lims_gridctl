@@ -226,16 +226,7 @@ function local_status() {
     global $cluster_details;
     global $self;
 
-    foreach ( is_array( $cluster_details ?? null ) ? $cluster_details : array() as $clname => $v ) {
-        if ( !is_array( $v ) || !isset( $v["active"] ) || $v["active"] != true ) {
-            continue;
-        }
-
-        ## A metascheduler pool has no queue of its own; its members are probed.
-        if ( isset( $v[ 'clusters' ] ) && is_array( $v[ 'clusters' ] ) ) {
-            continue;
-        }
-
+    foreach ( cluster_status_probed_entries( $cluster_details ?? null ) as $clname => $v ) {
         list( $command, $why ) = cluster_status_probe_command( $v, __DIR__ . '/status/slurm' );
         if ( $command === '' ) {
             ## Report and move on, not error_exit(): this ran before any row
@@ -249,26 +240,8 @@ function local_status() {
 
         debug_json( "status for $clname", $probe );
 
-        if ( count( $probe[ 'lines' ] ) != 3
-             || !is_numeric( $probe[ 'lines' ][1] )
-             || !is_numeric( $probe[ 'lines' ][2] )
-           ) {
-            ## No usable answer; escalate_probe_failure() decides warn or down.
-            $sta = escalate_probe_failure( $clname, $probe );
-            $run = 0;
-            $que = 0;
-        } else {
-            $sta = $probe[ 'lines' ][ 0 ];
-            $run = $probe[ 'lines' ][ 1 ];
-            $que = $probe[ 'lines' ][ 2 ];
-        }
+        list( $sta, $run, $que ) = cluster_status_answer( $clname, $probe );
 
-        if ( $run != intval( $run ) || $que != intval( $que ) ) {
-            $sta = 'down';
-            $run = 0;
-            $que = 0;
-        }
-        
         ## Save cluster status values
         $a[ 'cluster' ] = $clname;
         $a[ 'status'  ] = $sta;
@@ -279,6 +252,27 @@ function local_status() {
 
         echo "$self:  $clname  $que $run $sta\n";
     }
+}
+
+## The active entries to probe. A metascheduler pool has no queue of its own; its members are probed. Pure.
+function cluster_status_probed_entries( $details ) {
+    return array_filter( is_array( $details ) ? $details : array(), function ( $v ) {
+        return is_array( $v ) && !empty( $v[ 'active' ] ) && !( isset( $v[ 'clusters' ] ) && is_array( $v[ 'clusters' ] ) );
+    } );
+}
+
+## [ status, running, queued ] from one probe: its three lines, or what escalate_probe_failure() decides
+## when there is no usable answer.
+function cluster_status_answer( $clname, array $probe ) {
+    $lines = $probe[ 'lines' ];
+    if ( count( $lines ) != 3 || !is_numeric( $lines[ 1 ] ) || !is_numeric( $lines[ 2 ] ) ) {
+        ## No usable answer; escalate_probe_failure() decides warn or down.
+        return array( escalate_probe_failure( $clname, $probe ), 0, 0 );
+    }
+    if ( $lines[ 1 ] != intval( $lines[ 1 ] ) || $lines[ 2 ] != intval( $lines[ 2 ] ) ) {
+        return array( 'down', 0, 0 );
+    }
+    return array( $lines[ 0 ], $lines[ 1 ], $lines[ 2 ] );
 }
 
 ## Decide what a failed probe means: the first failure is 'warn' (one refused
