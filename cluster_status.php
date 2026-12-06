@@ -79,7 +79,9 @@ function run_probe( $clname, $command, $seconds ) {
     }
 
     $rx  = cluster_status_remote( $clname );
-    $res = $rx->run( $command, array( 'timeout' => (int) $seconds, 'label' => 'cluster status' ) );
+    ## A health probe sees a cluster recover, so it neither waits on nor feeds the circuit breaker: its own
+    ## warn then down ladder decides, and its failures do not refuse the job monitor and dispatch.
+    $res = $rx->run( $command, array( 'timeout' => (int) $seconds, 'label' => 'cluster status', 'breaker' => false ) );
 
     return array(
         'lines'     => array_values( array_map( 'trim', (array) ( $res[ 'stdout' ] ?? array() ) ) ),
@@ -236,7 +238,14 @@ function local_status() {
             continue;
         }
 
-        $probe = run_probe( $clname, $command, cluster_status_command_timeout_seconds() );
+        ## remote_exec throws on an entry it rejects (a bad ssh_host_key_policy, a removed key). That entry
+        ## is skipped like one with no status_script; the other clusters still get their rows.
+        try {
+            $probe = run_probe( $clname, $command, cluster_status_command_timeout_seconds() );
+        } catch ( Throwable $e ) {
+            fwrite( STDERR, "cluster_status: cluster $clname is not probed: its entry is rejected: " . $e->getMessage() . "\n" );
+            continue;
+        }
 
         debug_json( "status for $clname", $probe );
 
