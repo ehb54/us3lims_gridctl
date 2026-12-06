@@ -79,9 +79,9 @@ function run_probe( $clname, $command, $seconds ) {
     }
 
     $rx  = cluster_status_remote( $clname );
-    ## A health probe sees a cluster recover, so it neither waits on nor feeds the circuit breaker: its own
-    ## warn then down ladder decides, and its failures do not refuse the job monitor and dispatch.
-    $res = $rx->run( $command, array( 'timeout' => (int) $seconds, 'label' => 'cluster status', 'breaker' => false ) );
+    ## A health probe sees a cluster recover, so it neither waits on nor feeds the circuit breaker, and it does not
+    ## retry: its own warn then down ladder decides, and a hung cluster costs one time budget, not two.
+    $res = $rx->run( $command, array( 'timeout' => (int) $seconds, 'label' => 'cluster status', 'breaker' => false, 'retries' => 0 ) );
 
     return array(
         'lines'     => array_values( array_map( 'trim', (array) ( $res[ 'stdout' ] ?? array() ) ) ),
