@@ -536,9 +536,15 @@ function dispatch_attempt_run( $link, $gdb, $db, $id, $generation, $owner, array
    ## Current authorization and the site submission block, which exempts
    ## administrators (userlevel 4 and up) as the submit pages do.
    $blocked = false;
-   $authorize = function () use ( $link, $db, $req, $members, $io, &$blocked ) {
+   $gone = 'the submitter no longer exists';
+   $authorize = function () use ( $link, $db, $req, $members, $io, &$blocked, &$gone ) {
       $person = dispatch_load_person_authorization( $link, $db, $req[ 'submitterID' ] );
-      if ( $person === null ) {
+      if ( $person === false ) {
+         return false;
+      }
+      ## A disabled or not activated account, like a missing one, may not dispatch.
+      if ( $person === null || empty( $person[ 'active' ] ) ) {
+         $gone = $person === null ? 'the submitter no longer exists' : "the submitter's account is not active";
          return null;
       }
       $blocked = isset( $io[ 'submission_blocked' ] ) && $io[ 'submission_blocked' ]() && $person[ 'userlevel' ] < 4;
@@ -550,8 +556,11 @@ function dispatch_attempt_run( $link, $gdb, $db, $id, $generation, $owner, array
    $block_reason = 'job submission is blocked at this site; waiting until it reopens';
 
    $auth = $authorize();
+   if ( $auth === false ) {
+      return $wait( DISPATCH_ASSESSING, 'Waiting: the submitter\'s authorization cannot be read; retrying.', 'dispatch_retrying' );
+   }
    if ( $auth === null ) {
-      return $settle( DISPATCH_ASSESSING, DISPATCH_BLOCKED, 'the submitter no longer exists',
+      return $settle( DISPATCH_ASSESSING, DISPATCH_BLOCKED, $gone,
                       array( 'reasonCode' => 'no_permission' ) );
    }
    if ( $blocked ) {
@@ -790,12 +799,15 @@ function dispatch_attempt_run( $link, $gdb, $db, $id, $generation, $owner, array
    ## Authorization can be revoked while a request stages: reassess promptly,
    ## which picks another authorized member or blocks the request.
    $auth = $authorize();
+   if ( $auth === false ) {
+      return $wait( DISPATCH_STAGING, 'Waiting: the submitter\'s authorization cannot be read; retrying.', 'dispatch_retrying' );
+   }
    if ( $auth !== null && $blocked ) {
       return $wait( DISPATCH_STAGING, $block_reason, 'site_blocked' );
    }
    if ( $auth === null || empty( $auth[ $chosen ][ 'authorized' ] ) ) {
       return $settle( DISPATCH_STAGING, DISPATCH_WAITING,
-                      $auth === null ? 'the submitter no longer exists' : $auth[ $chosen ][ 'reason' ],
+                      $auth === null ? $gone : $auth[ $chosen ][ 'reason' ],
                       array( 'retry_seconds' => 0, 'reasonCode' => 'no_permission' ) );
    }
 
