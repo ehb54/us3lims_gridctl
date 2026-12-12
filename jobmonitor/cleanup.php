@@ -881,11 +881,26 @@ function resolve_remote_workdir( $rx, $lworkdir )
    return array( 'class' => 'OK', 'path' => trim( $res[ 'text' ] ), 'detail' => '' );
 }
 
+## The directory a job's script changed into before it ran: the last "cd" line, which common's
+## submit_slurm.php writes after the cluster's env_script_lines, recorded in
+## HPCAnalysisResult.jobfile. null for a script without one. stage_files() accepts only letters,
+## digits, '.', '_', '-' and '/' in it (ultrascan-tickets#1422).
+function job_dir_from_script( $script )
+{
+   if ( ! preg_match_all( '#^cd ([A-Za-z0-9._/-]+)$#m', (string) $script, $m ) )
+      return null;
+
+   return end( $m[ 1 ] );
+}
+
 ## Stage a job's stderr, stdout and results tar into its gfac.analysis row.
 ## Returns 1 staged (or the cluster confirmed there is nothing to stage),
 ## -1 cluster unreachable, so not known yet: do not finalize on this,
 ## -2 can never be staged (cluster not configured, or the row rejects the tar).
-function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key = null )
+## $job_dir: the directory the job ran in, from its script (job_dir_from_script()). A remote job
+## runs in <workdir>/ultrascan/<submitting host>/<database>-<request> (ultrascan-tickets#1422);
+## without it, <workdir>/<database>-<request>, the layout before that.
+function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key = null, $job_dir = null )
 {
    global $work;
    global $work_remote;
@@ -917,10 +932,13 @@ function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key =
       return -1;
    }
 
-   ## Resolve the job's work directory on the cluster.
-   $lworkdir = isset( $cluster_details[ $cluster ][ 'workdir' ] )
-               ? $cluster_details[ $cluster ][ 'workdir' ]
-               : "$work/local";
+   ## Resolve the job's work directory on the cluster: the job's own when its script names it.
+   if ( $job_dir !== null )
+      $lworkdir = $job_dir;
+   else
+      $lworkdir = isset( $cluster_details[ $cluster ][ 'workdir' ] )
+                  ? $cluster_details[ $cluster ][ 'workdir' ]
+                  : "$work/local";
 
    $resolved = resolve_remote_workdir( $rx, $lworkdir );
 
@@ -936,8 +954,16 @@ function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key =
       return 1;   ## a real answer: there is nothing to fetch
    }
 
-   $work_remote = $resolved[ 'path' ];
-   $remoteDir   = sprintf( "$work_remote/$db-%06d", $requestID );
+   if ( $job_dir !== null )
+   {
+      $remoteDir   = $resolved[ 'path' ];
+      $work_remote = dirname( $remoteDir );
+   }
+   else
+   {
+      $work_remote = $resolved[ 'path' ];
+      $remoteDir   = sprintf( "$work_remote/$db-%06d", $requestID );
+   }
    write_logld( "$me:  remoteDir=$remoteDir" );
 
    ## Local staging directory, emptied first so a reused job ID cannot leave one
