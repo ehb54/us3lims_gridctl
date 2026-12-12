@@ -225,7 +225,8 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    list( $cluster, $submittime, $queuestatus, $jobtype ) = mysqli_fetch_array( $result );
 
    ## Get the scheduler job ID recorded for this request.
-   $query = "SELECT HPCAnalysisResultID, gfacID, endTime FROM {$us3_db}.HPCAnalysisResult " .
+   ## jobfile: the job's script, whose "cd" line names the directory it ran in (ultrascan-tickets#1422).
+   $query = "SELECT HPCAnalysisResultID, gfacID, endTime, jobfile FROM {$us3_db}.HPCAnalysisResult " .
             "WHERE HPCAnalysisRequestID = ?";
 
    $result = db_params_query( $us3_link, $query, array( (int) $requestID ) );
@@ -249,7 +250,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
       return( -1 );
    }
 
-   list( $HPCAnalysisResultID, $gfacID, $endtime ) = mysqli_fetch_array( $result );
+   list( $HPCAnalysisResultID, $gfacID, $endtime, $jobfile ) = mysqli_fetch_array( $result );
 
    ## The caller's connection already reaches the central job-tracking database.
    $row_sql = job_row_condition( $db_handle, $gfacID, $exec_cluster, $requestID );
@@ -311,7 +312,8 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    $fault_wait = job_state_path( $db, $key, 'local_fault_wait' );
    clearstatcache( true, $fault_wait );
    $fetched = (int) $stored_bytes > 0 && is_file( $fault_wait )
-            ? 1 : get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key );
+            ? 1 : get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key,
+                                    job_dir_from_script( $jobfile ) );
 
    if ( $fetched === JOB_FETCH_RETRY )
    {
