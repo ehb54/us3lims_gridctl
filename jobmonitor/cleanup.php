@@ -108,7 +108,11 @@ function resolve_and_cleanup_job( $db_handle, $gfacID, $us3_db, $analysis_table,
          return -1;
       }
 
-      $log_fn( "calling job_cleanup() reqID=$requestID" );
+      ## The job this cleanup is for, read by job_cleanup() like $db: it picks the request's
+      ## result row by it (ultrascan-tickets#1422).
+      global $job_gfac_id;
+      $job_gfac_id = (string) $gfacID;
+      $log_fn( "calling job_cleanup() reqID=$requestID gfacID=$gfacID" );
       $outcome = job_cleanup( $us3_db, $requestID, $db_handle, $cluster );
       global $work;
       job_staging_dir_remove( job_staging_dir( job_staging_root( $work, $us3_db ), $key ), $work );
