@@ -888,7 +888,9 @@ function resolve_remote_workdir( $rx, $lworkdir )
 function job_dir_from_script( $script )
 {
    if ( ! preg_match_all( '#^cd ([A-Za-z0-9._/-]+)$#m', (string) $script, $m ) )
+   {
       return null;
+   }
 
    return end( $m[ 1 ] );
 }
@@ -934,11 +936,15 @@ function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key =
 
    ## Resolve the job's work directory on the cluster: the job's own when its script names it.
    if ( $job_dir !== null )
+   {
       $lworkdir = $job_dir;
+   }
    else
+   {
       $lworkdir = isset( $cluster_details[ $cluster ][ 'workdir' ] )
                   ? $cluster_details[ $cluster ][ 'workdir' ]
                   : "$work/local";
+   }
 
    $resolved = resolve_remote_workdir( $rx, $lworkdir );
 
