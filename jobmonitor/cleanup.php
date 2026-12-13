@@ -899,16 +899,18 @@ function job_dir_from_script( $script )
 ## Returns 1 staged (or the cluster confirmed there is nothing to stage),
 ## -1 cluster unreachable, so not known yet: do not finalize on this,
 ## -2 can never be staged (cluster not configured, or the row rejects the tar).
-## $job_dir: the directory the job ran in, from its script (job_dir_from_script()). A remote job
-## runs in <workdir>/ultrascan/<submitting host>/<database>-<request> (ultrascan-tickets#1422);
-## without it, <workdir>/<database>-<request>, the layout before that.
-function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key = null, $job_dir = null )
+## Global $job_dir, set by job_cleanup() for each job like $db: the directory the job ran in, from
+## its script (job_dir_from_script()). A remote job runs in
+## <workdir>/ultrascan/<submitting host>/<database>-<request> (ultrascan-tickets#1422); with
+## $job_dir null, <workdir>/<database>-<request>, the layout before that.
+function get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key = null )
 {
    global $work;
    global $work_remote;
    global $me;
    global $db;
    global $cluster_details;
+   global $job_dir;
 
    write_logld( "$me get_local_files(): $cluster, $requestID, $id, $gfacID" );
 

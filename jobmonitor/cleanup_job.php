@@ -25,6 +25,7 @@ $email_address   = '';
 $queuestatus     = '';
 $jobtype         = '';
 $db              = '';
+$job_dir         = null;   ## the job's directory on the cluster, for get_local_files()
 $editXMLFilename = '';
 $status          = '';
 
@@ -121,6 +122,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    global $user;
    global $passwd;
    global $db;
+   global $job_dir;
    global $me;
    global $work;
    global $email_address;
@@ -311,9 +313,9 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    ## Other polls do fetch: a file can still be arriving at the login node when Slurm says the job ended.
    $fault_wait = job_state_path( $db, $key, 'local_fault_wait' );
    clearstatcache( true, $fault_wait );
+   $job_dir = job_dir_from_script( $jobfile );   ## read by get_local_files(), like $db
    $fetched = (int) $stored_bytes > 0 && is_file( $fault_wait )
-            ? 1 : get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key,
-                                    job_dir_from_script( $jobfile ) );
+            ? 1 : get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key );
 
    if ( $fetched === JOB_FETCH_RETRY )
    {
