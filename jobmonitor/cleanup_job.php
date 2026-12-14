@@ -25,6 +25,8 @@ $email_address   = '';
 $queuestatus     = '';
 $jobtype         = '';
 $db              = '';
+$job_dir         = null;   ## the job's directory on the cluster, for get_local_files()
+$job_gfac_id     = null;   ## the monitored job's scheduler ID, set by resolve_and_cleanup_job()
 $editXMLFilename = '';
 $status          = '';
 
@@ -121,6 +123,8 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    global $user;
    global $passwd;
    global $db;
+   global $job_dir;
+   global $job_gfac_id;
    global $me;
    global $work;
    global $email_address;
@@ -192,12 +196,18 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
 
    list( $personID ) = mysqli_fetch_array( $result );
 
+   ## The monitored job's own result row: a request can have more than one, each with its own script
+   ## and queue status (ultrascan-tickets#1422). A caller that names no job gets the request's rows.
+   $job_named = $job_gfac_id !== null && (string) $job_gfac_id !== '';
+   $job_args  = $job_named ? array( (string) $job_gfac_id ) : array();
+   $job_of    = $job_named ? " and job $job_gfac_id" : '';
+
    $query  = "SELECT clusterName, submitTime, queueStatus, analType "            .
              "FROM {$us3_db}.HPCAnalysisRequest h, {$us3_db}.HPCAnalysisResult r "                   .
              "WHERE h.HPCAnalysisRequestID = ? "                          .
-             "AND h.HPCAnalysisRequestID=r.HPCAnalysisRequestID";
+             "AND h.HPCAnalysisRequestID=r.HPCAnalysisRequestID" . ( $job_named ? " AND r.gfacID = ?" : '' );
 
-   $result = db_params_query( $us3_link, $query, array( (int) $requestID ) );
+   $result = db_params_query( $us3_link, $query, array_merge( array( (int) $requestID ), $job_args ) );
 
    if ( ! $result )
    {
@@ -217,18 +227,19 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
 
    if ( mysqli_num_rows( $result ) == 0 )
    {
-      write_logld( "$me: US3 Table error - No records for requestID: $requestID" );
-      update_autoflow_status( 'FAILED', "US3 Table error - No recoreds for requestID: $requestID" );
+      write_logld( "$me: US3 Table error - No records for requestID: $requestID$job_of" );
+      update_autoflow_status( 'FAILED', "US3 Table error - No recoreds for requestID: $requestID$job_of" );
       return( -1 );
    }
 
    list( $cluster, $submittime, $queuestatus, $jobtype ) = mysqli_fetch_array( $result );
 
    ## Get the scheduler job ID recorded for this request.
-   $query = "SELECT HPCAnalysisResultID, gfacID, endTime FROM {$us3_db}.HPCAnalysisResult " .
-            "WHERE HPCAnalysisRequestID = ?";
+   ## jobfile: the job's script, whose "cd" line names the directory it ran in (ultrascan-tickets#1422).
+   $query = "SELECT HPCAnalysisResultID, gfacID, endTime, jobfile FROM {$us3_db}.HPCAnalysisResult " .
+            "WHERE HPCAnalysisRequestID = ?" . ( $job_named ? " AND gfacID = ?" : '' );
 
-   $result = db_params_query( $us3_link, $query, array( (int) $requestID ) );
+   $result = db_params_query( $us3_link, $query, array_merge( array( (int) $requestID ), $job_args ) );
 
    if ( ! $result )
    {
@@ -249,7 +260,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
       return( -1 );
    }
 
-   list( $HPCAnalysisResultID, $gfacID, $endtime ) = mysqli_fetch_array( $result );
+   list( $HPCAnalysisResultID, $gfacID, $endtime, $jobfile ) = mysqli_fetch_array( $result );
 
    ## The caller's connection already reaches the central job-tracking database.
    $row_sql = job_row_condition( $db_handle, $gfacID, $exec_cluster, $requestID );
@@ -310,6 +321,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    ## Other polls do fetch: a file can still be arriving at the login node when Slurm says the job ended.
    $fault_wait = job_state_path( $db, $key, 'local_fault_wait' );
    clearstatcache( true, $fault_wait );
+   $job_dir = job_dir_from_script( $jobfile );   ## read by get_local_files(), like $db
    $fetched = (int) $stored_bytes > 0 && is_file( $fault_wait )
             ? 1 : get_local_files( $db_handle, $cluster, $requestID, $id, $gfacID, $key );
 
