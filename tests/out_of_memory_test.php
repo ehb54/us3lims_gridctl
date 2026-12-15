@@ -6,7 +6,7 @@
 if ( PHP_SAPI !== 'cli' ) {
    exit( 1 );
 }
-require dirname( __DIR__ ) . '/jobmonitor/cleanup.php';
+require_once dirname( __DIR__ ) . '/jobmonitor/cleanup.php';
 
 $failed = 0;
 $check  = function ( $what, $got, $want ) use ( &$failed )
