@@ -269,11 +269,47 @@ function job_fail_is_internal( $msg )
    return (bool) preg_match( '/^(Internal error|Bad query|Could not select)/i', (string) $msg );
 }
 
+## The first line of a job's stderr that says it ran out of memory, or ''. Slurm writes one when
+## the job's memory limit stops a task (srun "task N: Out Of Memory", slurmstepd "Detected N
+## oom_kill event(s)", older "oom-kill"), and the C++ runtime when an allocation fails
+## (std::bad_alloc). Slurm records the job as FAILED, not OUT_OF_MEMORY, when the task ran under
+## mpirun, so stderr is where the cause shows. us_mpi_analysis itself prints none of these words.
+function job_out_of_memory_line( $stderr )
+{
+   foreach ( preg_split( '/\R/', (string) $stderr ) as $line )
+   {
+      if ( preg_match( '/\bout of memory\b|\boom[-_ ]?kill|\bbad_alloc\b/i', $line ) )
+      {
+         $line = trim( $line );
+         return strlen( $line ) > 150 ? substr( $line, 0, 147 ) . '...' : $line;
+      }
+   }
+   return '';
+}
+
+## The failure text of a job that ran out of memory, for the user's mail, the queue's last
+## message and the GMP stage. $line is the stderr line that says so.
+function job_out_of_memory_text( $line )
+{
+   return "Out of memory: the job ended before it saved results (stderr: $line)";
+}
+
+## A failure text from job_out_of_memory_text().
+function job_fail_is_out_of_memory( $msg )
+{
+   return strpos( (string) $msg, 'Out of memory: ' ) === 0;
+}
+
 ## What a submitter reads when a job's results were not saved, and what to do about it.
 function job_fail_user_text( $msg, $admin_told )
 {
    $what = job_fail_is_internal( $msg ) ? 'An internal error stopped its results from being saved.' : (string) $msg;
-   return "$what\n   No results were saved. Resubmit the job if you still need it."
+   $next = job_fail_is_out_of_memory( $msg )
+         ? "Resubmitting it unchanged will likely fail the same way.\n"
+           . "   Ask the site administrator about the memory available to jobs,"
+           . " or make the analysis smaller (for example fewer scans or grid points)."
+         : "Resubmit the job if you still need it.";
+   return "$what\n   No results were saved. $next"
         . ( $admin_told ? "\n   The site administrator has been notified." : '' ) . "\n";
 }
 
