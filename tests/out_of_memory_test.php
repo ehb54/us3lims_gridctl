@@ -53,11 +53,18 @@ $oom = job_out_of_memory_text( $srun );
 $check( 'failure text',      $oom, "Out of memory: the job ended before it saved results (stderr: $srun)" );
 $check( 'is out of memory',  array( job_fail_is_out_of_memory( $oom ), job_fail_is_out_of_memory( 'No results tarfile' ) ),
        array( true, false ) );
-$check( 'user text, out of memory',
-       job_fail_user_text( $oom, false ),
-       "$oom\n   No results were saved. Resubmitting it unchanged will likely fail the same way.\n"
-       . "   Ask the site administrator about the memory available to jobs, or make the analysis smaller"
-       . " (for example fewer scans or grid points).\n" );
+$advice = "   No results were saved. Resubmitting it unchanged will likely fail the same way. To use less memory:\n"
+        . "   - add SimFloat=on,SimFloatNNLS=on to the job's Debug Text (Advanced Options when submitting):\n"
+        . "     the simulations and the NNLS fit then use single precision, at some cost in precision;\n"
+        . "   - in some cases, also add SimCache=off, which turns the simulation cache off;\n";
+$fewer  = "   - run fewer jobs at the same time: the jobs on this server share its memory;\n";
+$rest   = "   - make the analysis smaller (for example fewer scans or grid points);\n"
+        . "   - or ask the site administrator about the memory available to jobs.\n";
+$check( 'user text, out of memory at a Slurm limit (no fewer-jobs hint)',
+       job_fail_user_text( $oom, false ), "$oom\n$advice$rest" );
+$oom_alloc = job_out_of_memory_text( $bad_alloc );
+$check( 'user text, std::bad_alloc (fewer-jobs hint)',
+       job_fail_user_text( $oom_alloc, false ), "$oom_alloc\n$advice$fewer$rest" );
 $check( 'user text, out of memory, admin told',
        substr( job_fail_user_text( $oom, true ), -46 ), "\n   The site administrator has been notified.\n" );
 $check( 'user text, no results tarfile (unchanged)',

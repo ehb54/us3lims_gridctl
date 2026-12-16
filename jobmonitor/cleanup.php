@@ -300,14 +300,27 @@ function job_fail_is_out_of_memory( $msg )
    return strpos( (string) $msg, 'Out of memory: ' ) === 0;
 }
 
+## What to change before resubmitting a job that ran out of memory: Debug Text entries us_mpi_analysis
+## reads (comma-separated; SimFloat and SimFloatNNLS are off unless set, and 2DSA and PCSA keep a
+## simulation cache only under a job memory limit, a GA by default), and, when an allocation failed
+## (std::bad_alloc, $shared), fewer jobs at once: a server without job memory limits shares its memory.
+function job_out_of_memory_advice( $shared )
+{
+   return "Resubmitting it unchanged will likely fail the same way. To use less memory:\n"
+        . "   - add SimFloat=on,SimFloatNNLS=on to the job's Debug Text (Advanced Options when submitting):\n"
+        . "     the simulations and the NNLS fit then use single precision, at some cost in precision;\n"
+        . "   - in some cases, also add SimCache=off, which turns the simulation cache off;\n"
+        . ( $shared ? "   - run fewer jobs at the same time: the jobs on this server share its memory;\n" : '' )
+        . "   - make the analysis smaller (for example fewer scans or grid points);\n"
+        . "   - or ask the site administrator about the memory available to jobs.";
+}
+
 ## What a submitter reads when a job's results were not saved, and what to do about it.
 function job_fail_user_text( $msg, $admin_told )
 {
    $what = job_fail_is_internal( $msg ) ? 'An internal error stopped its results from being saved.' : (string) $msg;
    $next = job_fail_is_out_of_memory( $msg )
-         ? "Resubmitting it unchanged will likely fail the same way.\n"
-           . "   Ask the site administrator about the memory available to jobs,"
-           . " or make the analysis smaller (for example fewer scans or grid points)."
+         ? job_out_of_memory_advice( stripos( (string) $msg, 'bad_alloc' ) !== false )
          : "Resubmit the job if you still need it.";
    return "$what\n   No results were saved. $next"
         . ( $admin_told ? "\n   The site administrator has been notified." : '' ) . "\n";
