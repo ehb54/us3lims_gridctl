@@ -420,8 +420,19 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
       if ( $fetch_failure == '' )
          $fetch_failure = "No results tarfile";
 
-      update_autoflow_status( 'FAILED', "Failed data fetch" );
-      write_logld( "$me: Failed data fetch: $requestID $gfacID" );
+      ## A job that ran out of memory says so in its stderr: name that cause to the
+      ## user (mail, queue last message, GMP stage) in place of the missing tar.
+      $oom_line = job_out_of_memory_line( $stderr );
+      if ( $oom_line !== '' )
+      {
+         $fetch_failure = job_out_of_memory_text( $oom_line );
+         update_queue_messages( $fetch_failure );
+         update_db( $fetch_failure );
+      }
+
+      update_autoflow_status( 'FAILED', $oom_line !== '' ? $fetch_failure : "Failed data fetch" );
+      write_logld( "$me: Failed data fetch: $requestID $gfacID"
+                 . ( $oom_line !== '' ? " - out of memory: $oom_line" : '' ) );
    }
 
    ## Save queue messages for post-mortem analysis
