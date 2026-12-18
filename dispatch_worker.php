@@ -589,10 +589,10 @@ function dispatch_attempt_run( $link, $gdb, $db, $id, $generation, $owner, array
       }
       if ( function_exists( 'dispatch_alert_raise' ) ) {
          dispatch_alert_raise( $link, $gdb, 'dispatch_database', 'dispatch_database', 'urgent', null, null,
-                               "the dispatch worker could not use gfac's dispatch tables: $error",
+                               "the dispatch worker could not use the job-tracking database's dispatch tables: $error",
                                array( $db => array( $id ) ) );
       }
-      error_log( "dispatch $db request $id: gfac dispatch tables unusable: $error" );
+      error_log( "dispatch $db request $id: job-tracking database dispatch tables unusable: $error" );
       return $settle( DISPATCH_ASSESSING, DISPATCH_WAITING,
                       'Waiting: the dispatch service cannot use its database. The problem is listed for the administrator.',
                       array( 'retry_seconds' => 300, 'reasonCode' => 'dispatch_unavailable' ) );

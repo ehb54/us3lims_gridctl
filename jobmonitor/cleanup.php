@@ -34,7 +34,7 @@ function resolve_and_cleanup_job( $db_handle, $gfacID, $us3_db, $analysis_table,
    $row_sql = job_row_condition( $db_handle, $gfacID, $cluster, $requestID, $analysis_table );
    if ( $row_sql === null )
    {
-      $log_fn( "could not tell which gfac.analysis row is $gfacID's - will retry" );
+      $log_fn( "could not tell which job-tracking record is $gfacID's - will retry" );
       return 0;
    }
    $query  = "SELECT count(*) FROM $analysis_table WHERE gfacID = ?" . $row_sql[ 'sql' ];
@@ -112,7 +112,7 @@ function resolve_and_cleanup_job( $db_handle, $gfacID, $us3_db, $analysis_table,
       ## result row by it (ultrascan-tickets#1422).
       global $job_gfac_id;
       $job_gfac_id = (string) $gfacID;
-      $log_fn( "calling job_cleanup() reqID=$requestID gfacID=$gfacID" );
+      $log_fn( "calling job_cleanup() reqID=$requestID Job ID=$gfacID" );
       $outcome = job_cleanup( $us3_db, $requestID, $db_handle, $cluster );
       global $work;
       job_staging_dir_remove( job_staging_dir( job_staging_root( $work, $us3_db ), $key ), $work );
@@ -671,10 +671,6 @@ function mail_to_user( $type, $msg, $admin_detail = null )
 global $me;
 write_logld( "$me mail_to_user(): sending email to $email_address for $gfacID" );
 
-   ## Read the stored job status and message.
-   $gfac_message = get_gfac_message( $gfacID );
-   if ( $gfac_message === false ) $gfac_message = "Job Finished";
-      
    ## Create a status to put in the subject line
    switch ( $status )
    {
@@ -758,7 +754,7 @@ write_logld( "$me mail_to_user(): sending email to $email_address for $gfacID" )
    $subject       = "UltraScan Job Notification - $subj_status - " . substr( $gfacID, 0, 16 );
    $intro         = $failed_here ? 'Your UltraScan job failed' : 'Your UltraScan job is complete';
    $job_lines     = $failed_here ? '' : "Job Status      : $status
-   Job Message     : $gfac_message
+   Job Message     : Job Finished
    ";
    $message       = "
    $intro:
@@ -817,54 +813,6 @@ function parse_xml( $xml, $type )
 
    $parser->close();
    return $results;
-}
-
-## Recognises externally assigned analysis IDs.
-function get_gfac_message( $gfacID )
-{
-  global $serviceURL;
-  global $me;
-
-  $hex = "[0-9a-fA-F]";
-  if ( ! preg_match( "/^US3-Experiment/i", $gfacID ) &&
-       ! preg_match( "/^US3-$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}$/", $gfacID ) )
-   {
-      ## Not an external analysis-ID format.
-      return false;
-   }
-
-   return $gfac_message;
-}
-
-function parse_message( $xml )
-{
-   global $status;
-   $status       = "";
-   $gfac_message = "";
-
-   $parser = new XMLReader();
-   $parser->xml( $xml );
-
-   $results = array();
-
-   while( $parser->read() )
-   {
-      $type = $parser->nodeType;
-
-      if ( $type == XMLReader::ELEMENT )
-         $name = $parser->name;
-
-      else if ( $type == XMLReader::TEXT )
-      {
-         if ( $name == "status" ) 
-            $status       = $parser->value;
-         else 
-            $gfac_message = $parser->value; 
-      }
-   }
-      
-   $parser->close();
-   return $gfac_message;
 }
 
 ## Ask a cluster where its work directory is.

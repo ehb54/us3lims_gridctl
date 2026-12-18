@@ -26,9 +26,6 @@ $guser       = "gfac";
 $gpasswd     = $configs[ 'gfac' ][ 'password' ];
 $gDB         = "gfac";
 
-$serviceURL  = "http://gridfarm005.ucs.indiana.edu:8080/ogce-rest/job";
-$serviceURL2 = "http://gridfarm005.ucs.indiana.edu:9090/ogce-rest/job";
-
 // US3 DB credentials
 $user        = "us3php";
 $passwd      = $configs[ 'us3php' ][ 'password' ];
