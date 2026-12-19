@@ -316,7 +316,7 @@ write_logl( "connected to mysql: $dbhost, $user, $db.", 2 );
 
 ## The included web pages can fatal or exit() without reaching our error
 ## handlers, and submitctl.php never times out a READY row. If we shut down
-## with the row still READY, the submission did not happen: fail it.
+## with the row still READY, fail the local stage. Slurm may already have accepted the job.
 ##
 ## A named function, not an inline closure:
 ## gridctl_extract_functions() (the test-support tokenizer this file's own
@@ -336,7 +336,7 @@ function submitone_shutdown_handler() {
 
     $request_id = (int) $ID;
     $statement  = mysqli_prepare( $db_handle,
-        "SELECT status, statusMsg FROM autoflowAnalysis WHERE requestID = ?" );
+        "SELECT status, statusMsg, rowVersion FROM autoflowAnalysis WHERE requestID = ?" );
     if ( ! $statement ) {
         return;
     }
@@ -356,12 +356,12 @@ function submitone_shutdown_handler() {
     ## submitctl reads it as still in progress, so it is failed here the same way.
     $status = strtoupper( $row->{'status'} );
     global $gridctl_submission_failure_reason;
+    $tracking_warning = $GLOBALS['gridctl_submission_tracking_warning'] ?? '';
+    if ( $tracking_warning === '' && preg_match( '/^job .* was accepted but not fully recorded; do not resubmit:/',
+                                                 $gridctl_submission_failure_reason ?? '' ) ) {
+        $tracking_warning = $gridctl_submission_failure_reason;
+    }
     if ( $status === 'SUBMITTED' ) {
-        $tracking_warning = $GLOBALS['gridctl_submission_tracking_warning'] ?? '';
-        if ( $tracking_warning === '' && preg_match( '/^job .* was accepted but not fully recorded; do not resubmit:/',
-                                                     $gridctl_submission_failure_reason ?? '' ) ) {
-            $tracking_warning = $gridctl_submission_failure_reason;
-        }
         if ( $tracking_warning !== '' ) {
             write_logl( "$self: {$id_field} {$ID}: $tracking_warning", 0 );
             mail_submission_fail_to_admin( $tracking_warning, true );
@@ -384,7 +384,9 @@ function submitone_shutdown_handler() {
     ## reports an unrelated incidental warning/notice (confirmed: "Undefined
     ## index: authenticatePAM" from links.php on a PAM+GMP site), never the
     ## actual refusal.
-    if ( isset( $gridctl_submission_failure_reason ) && $gridctl_submission_failure_reason !== '' ) {
+    if ( $tracking_warning !== '' ) {
+        $msg = $tracking_warning;
+    } elseif ( isset( $gridctl_submission_failure_reason ) && $gridctl_submission_failure_reason !== '' ) {
         $msg = "submitone.php aborted: $gridctl_submission_failure_reason";
     } else {
         $last = error_get_last();
@@ -404,14 +406,21 @@ function submitone_shutdown_handler() {
 
     write_logl( "$self: {$id_field} {$ID} still $status at shutdown, marking FAILED: $msg", 0 );
 
+    ## Only the row as read: a cancel or a recorded submission since then is kept.
+    $row_version = (int) $row->{'rowVersion'};
     $statement = mysqli_prepare( $db_handle,
-        "UPDATE autoflowAnalysis SET status = 'FAILED', statusMsg = ? WHERE requestID = ?" );
+        "UPDATE autoflowAnalysis SET status = 'FAILED', statusMsg = ? WHERE requestID = ? AND rowVersion = ?" );
     if ( ! $statement ) {
         return;
     }
-    mysqli_stmt_bind_param( $statement, 'si', $msg, $request_id );
-    mysqli_stmt_execute( $statement );
+    mysqli_stmt_bind_param( $statement, 'sii', $msg, $request_id, $row_version );
+    $executed = mysqli_stmt_execute( $statement );
+    $changed  = $executed && mysqli_stmt_affected_rows( $statement ) !== 1;
     mysqli_stmt_close( $statement );
+    if ( $changed ) {
+        write_logl( "$self: {$id_field} {$ID} changed since it was read at shutdown; left as it is", 0 );
+        return;
+    }
 
     ## A refused cluster, a page fatal,
     ## or any other exit through this shutdown handler used to only ever
@@ -420,7 +429,7 @@ function submitone_shutdown_handler() {
     ## to_admin(). This is the one remaining choke point every such exit
     ## passes through, so it is the one place that has to mail, not one
     ## more path that bypasses it.
-    mail_submission_fail_to_admin( $msg );
+    mail_submission_fail_to_admin( $msg, $tracking_warning !== '' );
 }
 
 register_shutdown_function( 'submitone_shutdown_handler' );
