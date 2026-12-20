@@ -252,7 +252,7 @@ function update_gfac( $gfacID, $status, $message, $db = '', $requestID = 0 )
   $status = strtoupper( $status );
   if ( ! in_array( $status, $allowed_status ) )
   {
-    write_log( "$self: update_gfac status $status not allowed" );
+    write_log( "$self: job status $status not allowed" );
     return;
   }
 
@@ -288,7 +288,7 @@ function update_gfac( $gfacID, $status, $message, $db = '', $requestID = 0 )
 
   if ( mysqli_num_rows( $result ) == 0 )
   {
-    write_log( "$self: can't find $gfacID in GFAC db" );
+    write_log( "$self: can't find Job ID $gfacID in the job-tracking database" );
     return;
   }
 

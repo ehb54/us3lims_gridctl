@@ -38,7 +38,7 @@ if ( ! $link ) {
     $stamp = dirname( $us3bin ) . '/etc/dispatch-health.mailed';
     if ( ! is_file( $stamp ) || filemtime( $stamp ) < time() - 3600 ) {
         $send( 'UltraScan dispatch: database unreachable',
-               "The dispatch heartbeat check could not reach the gfac database on " . gethostname()
+               "The dispatch heartbeat check could not reach the job-tracking database on " . gethostname()
                . ". Alert items and the dashboard are unavailable until it is back; see $log.\n" );
         touch( $stamp );
     }
@@ -52,7 +52,7 @@ if ( $status[ 'ok' ] ) {
 ## An unreadable heartbeat table (gfac's dispatch tables missing or unusable) is not "never beat":
 ## the alert table is unusable too, so mail directly, once an hour.
 if ( isset( $status[ 'error' ] ) ) {
-    $detail = "the dispatch tables in gfac cannot be read ({$status['error']}); pool submissions cannot be"
+    $detail = "the dispatch tables in the job-tracking database cannot be read ({$status['error']}); pool submissions cannot be"
             . " dispatched until uslims_upgrade.php --apply creates or repairs them";
     $note( $detail );
     $stamp = dirname( $us3bin ) . '/etc/dispatch-health.mailed';
