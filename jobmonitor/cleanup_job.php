@@ -267,7 +267,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    $row_sql = job_row_condition( $db_handle, $gfacID, $exec_cluster, $requestID );
    if ( $row_sql === null )
    {
-      write_logld( "$me: could not tell which gfac.analysis row is $gfacID's - will retry" );
+      write_logld( "$me: could not tell which job-tracking record is $gfacID's - will retry" );
       return( 0 );
    }
    $query = "SELECT status, cluster, metaschedulerClusterExecuting, id, LENGTH(tarfile) FROM gfac.analysis " .
@@ -280,13 +280,13 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
       ## Retryable only for a connection-class reason.
       if ( db_error_is_connection_class( mysqli_errno( $db_handle ) ) )
       {
-         write_logld( "$me: Could not select GFAC status for $gfacID - will retry" );
+         write_logld( "$me: Could not select job status for $gfacID - will retry" );
          return( 0 );
       }
-      write_logld( "$me: Could not select GFAC status for $gfacID - permanent: "
+      write_logld( "$me: Could not select job status for $gfacID - permanent: "
                  . mysqli_error( $db_handle ) );
-      mail_to_user( "fail", "Could not select GFAC status for $gfacID" );
-      update_autoflow_status( 'FAILED', "Could not select GFAC status for $gfacID" );
+      mail_to_user( "fail", "Could not select job status for $gfacID" );
+      update_autoflow_status( 'FAILED', "Could not select job status for $gfacID" );
       return( -1 );
    }
 
@@ -334,7 +334,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    if ( $fetched === JOB_FETCH_LOCAL_FAULT )
    {
       return ! empty( $GLOBALS[ 'job_fetch_fault' ] )
-         ? job_local_fault_wait( $db, $key, $gfacID, $cluster, "its results could not be written to gfac.analysis", $GLOBALS[ 'job_fetch_fault' ] )
+         ? job_local_fault_wait( $db, $key, $gfacID, $cluster, "its results could not be written to the job-tracking database", $GLOBALS[ 'job_fetch_fault' ] )
          : job_local_fault_wait( $db, $key, $gfacID, $cluster, "its results could not be stored under $work" );
    }
 
@@ -440,7 +440,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
    $now = date( 'Y-m-d H:i:s' );
    $message_log = "US3 DB: $db\n" .
                   "RequestID: $requestID\n" .
-                  "GFAC ID: $gfacID\n" .
+                  "Job ID: $gfacID\n" .
                   "Processed: $now\n\n" .
                   "Queue Messages\n\n" ;
 
@@ -536,8 +536,8 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
                    $stdout .
                    "\n\n\nStderr Contents\n\n" .
                    $stderr .
-                   "\n\n\nGFAC Status: $status\n" .
-                   "GFAC message field: $queue_msg\n";
+                   "\n\n\nJob Status: $status\n" .
+                   "Job Message: $queue_msg\n";
 
    ## only update status after all model records etc are written
    ## move to end (where we email the user)
@@ -559,7 +559,7 @@ function job_cleanup( $us3_db, $reqID, $db_handle, $exec_cluster = '' )
       ## Just log it and continue
       write_logld( "$me: Bad query:\n$query\n" . mysqli_error( $db_handle ) );
    }
-write_logld( "$me: GFAC DB entry deleted" );
+write_logld( "$me: job-tracking record deleted" );
 
    ## Write the accumulated message log to the LIMS submit directory (files
    ## there are deleted after 7 days).
@@ -888,7 +888,7 @@ write_logld( "$me: *messages.txt written" );
    }
    else
    {
-      write_logld( "$me: update_autoflow_status() did not land for gfacID=$gfacID"
+      write_logld( "$me: update_autoflow_status() did not land for Job ID $gfacID"
                   . " after retrying; the job itself completed. Left a status-pending"
                   . " marker for the next uslims_jobs.php --restart to close out." );
       ## Names both tables now: update_autoflow_status()'s own return value
@@ -909,7 +909,7 @@ write_logld( "$me: *messages.txt written" );
       ## as written it is "command not found", same class of bug as the
       ## earlier services.php remedy.
       $restart = "php " . escapeshellarg( "$us3util/uslims_jobs.php" ) . " --restart";
-      mail_to_admin( "fail", "update_autoflow_status() did not land for gfacID=$gfacID"
+      mail_to_admin( "fail", "update_autoflow_status() did not land for Job ID $gfacID"
                    . " (requestID=$requestID, status=$status) after retrying. The job itself"
                    . " completed and the user has been notified; results are already imported."
                    . " A status-pending marker was left for this job. Run"

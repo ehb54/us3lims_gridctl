@@ -253,7 +253,7 @@ $cfield = "autoflowAnalysisID";
 $query  = "select {$cfield} from gfac.analysis limit 1";
 $result = mysqli_query( $db_handle, $query );
 if ( !$result ) {
-    error_add( "{$cfield} is not a field in gfac.analysis" );
+    error_add( "{$cfield} is not a field in the job-tracking database's analysis table" );
 }
 unset( $cfield );
 
@@ -709,7 +709,7 @@ function cancel_stage_job( $gfacID, $cluster_default, $lims_db, $hpcarid ) {
                      ? $row[ 'cluster' ] : $row[ 'metaschedulerClusterExecuting' ];
         } elseif ( $hpcarid !== null ) {
             ## No row carries this request: the number may belong to another job now.
-            write_logls( "cannot cancel {$gfacID}: no gfac.analysis row carries request {$hpcarid}", 0 );
+            write_logls( "cannot cancel {$gfacID}: no job-tracking record carries request {$hpcarid}", 0 );
             return;
         }
     }
@@ -732,7 +732,7 @@ function cancel_stage_job( $gfacID, $cluster_default, $lims_db, $hpcarid ) {
         return;
     }
 
-    write_logls( "canceling gfac job {$gfacID} on {$cluster}", 1 );
+    write_logls( "canceling job {$gfacID} on {$cluster}", 1 );
 
     $ok = cluster_probe_cancel_job( $cluster, $gfacID,
         function ( $m ) { write_logls( $m, 1 ); },
