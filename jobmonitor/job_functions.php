@@ -62,8 +62,8 @@ function check_job() {
     # If $status == 'ERROR' then the condition has been processed before
     if ( strlen( $us3_db ) == 0 && $status != 'ERROR' )  {
 
-        write_logld( "GFAC DB is NULL - $gfacID" );
-        mail_to_admin( "fail", "GFAC DB is NULL\n$gfacID" );
+        write_logld( "LIMS instance database name is missing - Job ID $gfacID" );
+        mail_to_admin( "fail", "LIMS instance database name is missing\nJob ID: $gfacID" );
 
         $row     = $GLOBALS[ 'job_row_sql' ] ?? array( 'sql' => '', 'args' => array() );
         $query2  = "UPDATE gfac.analysis SET status='ERROR' WHERE gfacID = ?" . $row[ 'sql' ];
@@ -74,7 +74,7 @@ function check_job() {
             write_logld( "Query failed $query2 - " .  mysqli_error( $db_handle ) );
         }
 
-        update_autoflow_status( 'ERROR', 'GFAC DB is NULL' );
+        update_autoflow_status( 'ERROR', 'LIMS instance database name is missing' );
         return true;
     }
 
@@ -104,7 +104,7 @@ function check_job() {
         case "STARTED":
         case "STAGING":
         case "ACTIVE":
-            write_logld( "  RUNNING gfacID=$gfacID" );
+            write_logld( "  RUNNING Job ID=$gfacID" );
             running( $update_epoch, $queue_msg );
             break;
 
@@ -120,11 +120,11 @@ function check_job() {
 
         case "COMPLETED":
             case "COMPLETE":
-            write_logld( "  COMPLETE gfacID=$gfacID" );
+            write_logld( "  COMPLETE Job ID=$gfacID" );
             ## 0: cleanup cannot finalize yet (e.g. still waiting for
             ## 'Finished'). Keep monitoring.
             if ( complete( $gfacID ) === 0 ) {
-                write_logld( "  COMPLETE not yet finalized gfacID=$gfacID - will retry" );
+                write_logld( "  COMPLETE not yet finalized Job ID=$gfacID - will retry" );
                 return false;
             }
             return true;
@@ -133,7 +133,7 @@ function check_job() {
         case "CANCELLED":
             case "CANCELED":
             case "FAILED":
-            write_logld( "  $status gfacID=$gfacID" );
+            write_logld( "  $status Job ID=$gfacID" );
             ## Passed through: cancelled is 'aborted' to the user, failed 'failed'.
             ## 0: the output could not be fetched yet (cluster unreachable); keep monitoring.
             return failed( $status ) !== 0;
@@ -309,7 +309,7 @@ function mail_to_admin( $type, $msg ) {
    UltraScan job error notification from jobmonitor.php ($servhost):
 
    Update Time    :  $updateTime  [ now=$tnow ]
-   GFAC Status    :  $status
+   Job Status     :  $status
    Cluster        :  $cluster
    ";
 

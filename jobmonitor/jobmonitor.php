@@ -6,7 +6,7 @@ $us3util = "$us3lims/database/utils";
 $us3jm   = __DIR__;   ## this directory, wherever the repo was deployed
 
 require_once dirname( __DIR__ ) . '/gridctl_bootstrap.php';
-## jobmonitor.php's real invocation is "dbname gfacID HPCAnalysisRequestID [cluster]",
+## jobmonitor.php's real invocation is "dbname jobID HPCAnalysisRequestID [cluster]",
 ## not the literal word "start" -- pass the actual arguments through so the
 ## printed remedy can be run as-is instead of failing with rc 255 for a
 ## missing argument.
@@ -53,8 +53,8 @@ $ll_base_dir  = "$us3lims/etc/joblog";
 
 # process arguments or die
 
-$notes = "usage: $self dbname gfacID HPCAnalysisRequestID [cluster]
-cluster is the job's execution cluster; without it the job ID must be unique in gfac.analysis
+$notes = "usage: $self dbname jobID HPCAnalysisRequestID [cluster]
+cluster is the job's execution cluster; without it the job ID must be unique in the job-tracking database
 ";
 
 $u_argv = $argv;
@@ -78,7 +78,7 @@ if ( !preg_match( '/^uslims3_[A-Za-z0-9_]*$/', $us3_db ) ) {
 }
 
 if ( !preg_match( '/^[A-Za-z0-9-_]*$/', $gfacID ) ) {
-    $errors .= "gfac has an invalid format\n";
+    $errors .= "Job ID has an invalid format\n";
 }
 
 if ( !filter_var( $hpcrid, FILTER_VALIDATE_INT ) ) {
@@ -182,7 +182,7 @@ pcntl_signal(SIGINT,  "sig_handler");
 pcntl_signal(SIGTERM, "sig_handler");
 pcntl_signal(SIGHUP,  "sig_handler");
 
-write_logld( "monitoring db $us3_db gfac $gfacID HPCReqID $hpcrid" );
+write_logld( "monitoring db $us3_db Job ID $gfacID HPCReqID $hpcrid" );
 
 # open db
 ## A plain open_db() here would exit outright on a MariaDB blip, including a
@@ -197,7 +197,7 @@ write_logld( "db opened" );
 ## This job's own gfac.analysis row: its cluster when given, and its request where the table records it.
 ## Asked again after a blip: without it the monitor would poll and write another job's row.
 while ( ( $job_row_sql = job_row_condition( $db_handle, $gfacID, $job_cluster, $hpcrid ) ) === null ) {
-    write_logld( "could not tell which gfac.analysis row is this job's; retrying in 30s" );
+    write_logld( "could not tell which job-tracking record is this job's; retrying in 30s" );
     sleep( 30 );
     open_db_or_retry();
 }
@@ -215,7 +215,7 @@ if ( $job_cluster === '' ) {
     $count_row  = $count_res ? mysqli_fetch_row( $count_res ) : null;
     if ( $count_row && (int) $count_row[ 0 ] > 1 ) {
         mysqli_close( $db_handle );
-        error_exit( "gfacID $gfacID matches more than one gfac.analysis row; restart with its cluster argument" );
+        error_exit( "Job ID $gfacID matches more than one job-tracking record; restart with its cluster argument" );
     }
 }
 
@@ -239,7 +239,7 @@ if (
                      ,array_merge( array( (string) $gfacID ), $job_row_sql[ 'args' ] )
       ) ) ) {
     mysqli_close( $db_handle );
-    error_exit( "gfacID $gfacID not found in gfac.analysis" );
+    error_exit( "Job ID $gfacID not found in the job-tracking database" );
 }
 
 ## A metascheduler pseudo-cluster submission (cluster_shortname stays the
@@ -304,7 +304,7 @@ while( 1 ) {
 
     if ( $res_analysis === null ) {
         mysqli_close( $db_handle );
-        error_exit( "gfacID $gfacID not found in gfac.analysis" );
+        error_exit( "Job ID $gfacID not found in the job-tracking database" );
     }
 
     ## One probe answer per poll: check_job() and the stall paths ask the same
