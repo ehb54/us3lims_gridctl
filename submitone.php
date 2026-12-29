@@ -274,6 +274,29 @@ function db_obj_result( $db_handle, $query ) {
     return mysqli_fetch_object( $result );
 }
 
+## The channel_parms attributes of a triple's own cell, channel and optics. A triple that no row names gets
+## the rows' settings only when they are all the same, otherwise null.
+function channel_settings( $rows, $triple ) {
+    $parts        = explode( '.', $triple );
+    $channel      = $parts[ 0 ] . ( $parts[ 1 ] ?? '' );
+    $interference = ( $parts[ 2 ] ?? '' ) === 'Interference';
+    $settings     = [];
+    foreach ( $rows as $row ) {
+        if ( !isset( $row->{'@attributes'} ) ) {
+            continue;
+        }
+        $named = explode( ':', $row->{'@attributes'}->{'channel'} ?? '', 3 );
+        if ( strcasecmp( trim( $named[ 0 ] ), $channel ) === 0 &&
+             ( stripos( trim( $named[ 1 ] ?? '' ), 'interf' ) === 0 ) === $interference ) {
+            return $row->{'@attributes'};
+        }
+        $values = (array) $row->{'@attributes'};
+        unset( $values[ 'channel' ] );
+        $settings[ json_encode( $values ) ] = $row->{'@attributes'};
+    }
+    return count( $settings ) === 1 ? reset( $settings ) : null;
+}
+
 function truestr( $val ) {
     return $val ? "true" : "false";
 }
@@ -684,10 +707,10 @@ if ( is_array( $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'} 
 }
 
 if ( is_array( $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'} ) ) {
-    if ( !isset( $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'}[0]->{'@attributes'} ) ) {
-        error( "analysis profile's xml's 'analysis_profile'->'$paramgroup'->'channel_parms' first entry does not contain '\@attributes'" );
+    $channel_attributes = channel_settings( $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'}, $autoflowanalysis->{'tripleName'} );
+    if ( $channel_attributes === null ) {
+        error( "the analysis profile's '$paramgroup' has no settings for " . $autoflowanalysis->{'tripleName'} . ", and its channels' settings differ" );
     }
-    $channel_attributes = $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'}[0]->{'@attributes'};
     debug_json( "channel attributes", $channel_attributes );
 } else {
     if ( !isset( $xmljson->{'analysis_profile'}->{$paramgroup}->{'channel_parms'}->{'@attributes'} ) ) {
