@@ -14,6 +14,7 @@ include_once __DIR__ . "/cluster_probe.php";   ## ask a cluster about a job
 require_once $class_dir . "dispatch_ledger.php";
 require_once $class_dir . "dispatch_alerts.php";
 require_once __DIR__ . "/dispatch_worker.php";
+require_once __DIR__ . "/autoflow_stage_writes.php";
 
 # ********* start user defines *************
 
@@ -187,6 +188,21 @@ function idle_nap( $seconds, $watch_dirs, ?callable $tick = null, ?callable $run
 
 function quote_fix( $str ) {
     return str_replace( "'", "*", $str );
+}
+
+## Logs a stage write's outcome; true when it was written.
+function submitctl_log_stage_write( $result, $ID, $what ) {
+    global $submit_request_table_name, $id_field, $lims_db;
+    if ( $result === 'ok' ) {
+        write_logls( "success updating table {$submit_request_table_name} {$id_field} {$ID} {$what}.", 2 );
+        return true;
+    }
+    if ( $result === 'changed' ) {
+        write_logls( "{$submit_request_table_name} {$id_field} {$ID} changed since it was read; left as it is, reread on the next poll", 1 );
+        return false;
+    }
+    write_logls( "error updating table {$submit_request_table_name} {$id_field} {$ID} {$what} on {$lims_db}: " . $GLOBALS[ 'autoflow_stage_error' ], 0 );
+    return false;
 }
 
 function db_connect() {
@@ -497,7 +513,7 @@ while( 1 ) {
     foreach ( $autoflow_dbs as $lims_db ) {
         write_logls( "checking mysql db {$lims_db}", 2 );
 
-        $query        = "SELECT {$id_field}, clusterDefault, status, currentGfacID, currentHPCARID, statusMsg, nextWaitStatus, nextWaitStatusMsg, statusJson, createUser, updateTime, stageSubmitTime FROM {$lims_db}.{$submit_request_table_name}";
+        $query        = "SELECT {$id_field}, clusterDefault, status, currentGfacID, currentHPCARID, statusMsg, nextWaitStatus, nextWaitStatusMsg, statusJson, createUser, updateTime, stageSubmitTime, rowVersion FROM {$lims_db}.{$submit_request_table_name}";
 
         $outer_result = mysqli_query( $db_handle, $query );
         if ( mysqli_error( $db_handle ) != "" ) {
@@ -522,6 +538,7 @@ while( 1 ) {
                 continue;
             }
             $ID              = $obj->{ $id_field };
+            $rowVersion      = (int) $obj->{ 'rowVersion' };
             $status          = strtolower( (string)( $obj->{ 'status' } ?? '' ) );
             $statusJson      = json_decode( $obj->{"statusJson"} );
             $nextWaitStatus  = strtolower( (string)( $obj->{ 'nextWaitStatus' } ?? '' ) );
@@ -536,15 +553,11 @@ while( 1 ) {
             if ( $wait && $next_wait_clear ) {
                 $nextWaitStatusMsg = quote_fix( $obj->{ 'nextWaitStatusMsg' } );
 
-                $query  = "UPDATE {$lims_db}.{$submit_request_table_name} SET status='{$nextWaitStatus}', statusMsg='{$nextWaitStatusMsg}', nextWaitStatus=NULL, nextWaitStatusMsg=NULL WHERE {$id_field} = {$ID}";
-                $result = mysqli_query( $db_handle, $query );
+                $set    = "status='{$nextWaitStatus}', statusMsg='{$nextWaitStatusMsg}', nextWaitStatus=NULL, nextWaitStatusMsg=NULL";
+                $result = autoflow_stage_set( $db_handle, $lims_db, $ID, $rowVersion, $set );
 
                 write_logls( "{$submit_request_table_name} clearing WAIT {$id_field} $ID stage", 1 );
-                if ( !$result ) {
-                    write_logls( "error updating table {$submit_request_table_name} {$id_field} {$ID} query='$query'. " . mysqli_error( $db_handle ), 0 );
-                } else {
-                    write_logls( "updating table {$submit_request_table_name} {$id_field} {$ID} nextWaitStatus", 2 );
-                }
+                submitctl_log_stage_write( $result, $ID, 'nextWaitStatus' );
                 $work_done = 1;
                 $autoflow_after_work = true;
                 continue;
@@ -588,14 +601,13 @@ while( 1 ) {
 
                 debug_json( "after shift to {$processing_key}", $statusJson );
 
-                $query  = "UPDATE {$lims_db}.{$submit_request_table_name} SET currentGfacID=NULL, currentHPCARID=NULL, stageSubmitTime=current_time(), status='READY', statusMsg='Job ready to submit', statusjson='" . json_encode( $statusJson ) . "' WHERE {$id_field} = {$ID}";
-                $result = mysqli_query( $db_handle, $query );
+                $set    = "currentGfacID=NULL, currentHPCARID=NULL, stageSubmitTime=current_time(), status='READY', statusMsg='Job ready to submit', statusjson='" . json_encode( $statusJson ) . "'";
+                $result = autoflow_stage_set( $db_handle, $lims_db, $ID, $rowVersion, $set );
 
                 write_logls( "{$submit_request_table_name} submitting {$id_field} $ID stage " . json_encode( $stage ), 1 );
-                if ( !$result ) {
-                    write_logls( "error updating table {$submit_request_table_name} {$id_field} {$ID} statusJson. $query='{$query}' " . mysqli_error( $db_handle ), 0 );
-                } else {
-                    write_logls( "success updating table {$submit_request_table_name} {$id_field} {$ID} statusJson.", 2 );
+                if ( !submitctl_log_stage_write( $result, $ID, 'statusJson' ) ) {
+                    ## Nothing is submitted for a row that changed or was not written.
+                    continue;
                 }
                 ## Quoted: $lims_db comes from the instance list and $ID from a
                 ## table row, so neither is typed by a user here, but both reach a
@@ -607,56 +619,28 @@ while( 1 ) {
                 continue;
             }
 
-            if ( $completed ) {
-                $query  = "UPDATE {$lims_db}.{$submit_request_table_name} SET currentGfacID=NULL, currentHPCARID=NULL, status='FINISHED', statusMsg='Final stage completed', statusjson='" . str_replace( "'", "\'", json_encode( $statusJson ) ) . "' WHERE {$id_field} = {$ID}";
-                $result = mysqli_query( $db_handle, $query );
-
-                write_logls( "{$submit_request_table_name} finishing {$id_field} $ID stage " . json_encode( $stage ), 1 );
-                if ( !$result ) {
-                    write_logls( "error updating table {$submit_request_table_name} {$id_field} {$ID} statusJson query='{$query}'. " . mysqli_error( $db_handle ), 0 );
-                } else {
-                    write_logls( "success updating table {$submit_request_table_name} {$id_field} {$ID} statusJson.", 2 );
-                }
-            }
-
+            ## The final stage values and the move to history are one transaction on the row as read.
+            ## A row neither completed nor failed moves as it is.
+            $set = '';
             if ( $failed ) {
-                if ( $currentGfacID = $obj->{ 'currentGfacID' } ) {
-                    cancel_stage_job( $currentGfacID, $obj->{ 'clusterDefault' } ?? '', $lims_db,
-                                      (int) ( $obj->{ 'currentHPCARID' } ?? 0 ) );
-                }
-                $query  = "UPDATE {$lims_db}.{$submit_request_table_name} SET currentGfacID=NULL, currentHPCARID=NULL, statusjson='" . json_encode( $statusJson ) . "' WHERE {$id_field} = {$ID}";
-                $result = mysqli_query( $db_handle, $query );
-
+                $set = "currentGfacID=NULL, currentHPCARID=NULL, statusjson='" . json_encode( $statusJson ) . "'";
                 write_logls( "{$submit_request_table_name} failing {$id_field} $ID stage " . json_encode( $stage ), 1 );
-                if ( !$result ) {
-                    write_logls( "error updating table {$submit_request_table_name} {$id_field} {$ID} statusJson query='{$query}'. " . mysqli_error( $db_handle ), 0 );
-                } else {
-                    write_logls( "success updating table {$submit_request_table_name} {$id_field} {$ID} statusJson.", 2 );
-                }
                 write_logls( "{$submit_request_table_name} {$id_field} $ID processing FAILED, moving to history", 1 );
             } else {
+                if ( $completed ) {
+                    $set = "currentGfacID=NULL, currentHPCARID=NULL, status='FINISHED', statusMsg='Final stage completed', statusjson='" . str_replace( "'", "\'", json_encode( $statusJson ) ) . "'";
+                    write_logls( "{$submit_request_table_name} finishing {$id_field} $ID stage " . json_encode( $stage ), 1 );
+                }
                 write_logls( "{$submit_request_table_name} {$id_field} $ID all processing complete, moving to history", 1 );
             }
-
-            $query  = "DELETE FROM {$lims_db}.{$submit_request_history_table_name} WHERE {$id_field} = {$ID}";
-            $result = mysqli_query( $db_handle, $query );
-
-            $query  = "INSERT {$lims_db}.{$submit_request_history_table_name} SELECT * FROM {$lims_db}.{$submit_request_table_name} WHERE {$id_field} = {$ID}";
-            $result = mysqli_query( $db_handle, $query );
-
-            if ( !$result ) {
-                write_logls( "error copying {$id_field} {$ID} from {$submit_request_table_name} to {$submit_request_history_table_name}. $query='{$query}'. " . mysqli_error( $db_handle ), 0 );
-            } else {
-                write_logls( "success copying {$id_field} {$ID} from {$submit_request_table_name} to {$submit_request_history_table_name}.", 2 );
+            $result = autoflow_stage_finish( $db_handle, $lims_db, $ID, $rowVersion, $set );
+            if ( !submitctl_log_stage_write( $result, $ID, "move to {$submit_request_history_table_name}" ) ) {
+                continue;
             }
-
-            $query  = "DELETE FROM {$lims_db}.{$submit_request_table_name} WHERE {$id_field} = {$ID}";
-            $result = mysqli_query( $db_handle, $query );
-
-            if ( !$result ) {
-                write_logls( "error deleting {$id_field} {$ID} from {$submit_request_table_name}. $query='{$query}'. " . mysqli_error( $db_handle ), 0 );
-            } else {
-                write_logls( "success deleting {$id_field} {$ID} from {$submit_request_table_name}.", 2 );
+            ## After the row is recorded as failed, so a row that changed meanwhile keeps its job.
+            if ( $failed && ( $currentGfacID = $obj->{ 'currentGfacID' } ) ) {
+                cancel_stage_job( $currentGfacID, $obj->{ 'clusterDefault' } ?? '', $lims_db,
+                                  (int) ( $obj->{ 'currentHPCARID' } ?? 0 ) );
             }
             $work_done = 1;
             $autoflow_after_work = true;
